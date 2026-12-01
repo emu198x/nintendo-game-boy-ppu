@@ -622,6 +622,26 @@ impl Ppu {
             && self.dot < self.mode3_end_dot()
     }
 
+    /// Byte offset of the DMG OAM row exposed to a CPU address at the
+    /// start of an M-cycle. Other hardware profiles select their own bus
+    /// behavior. The first write-like corruption can be observed one
+    /// M-cycle before the line counter rolls over.
+    ///
+    /// The boundary is exercised by Blargg's OAM scanline-timing tests.
+    #[must_use]
+    pub fn dmg_oam_cpu_row(&self) -> Option<usize> {
+        if self.lcdc & lcdc::ENABLE == 0 || self.lcd_enable_mode0_dots != 0 {
+            return None;
+        }
+        let next_dot = self.dot + 4;
+        let (line, dot) = if next_dot >= DOTS_PER_LINE {
+            ((self.ly + 1) % LINES_PER_FRAME, next_dot - DOTS_PER_LINE)
+        } else {
+            (self.ly, next_dot)
+        };
+        (line < VBLANK_START && dot < OAM_END - 4).then(|| (usize::from(dot) / 4 + 1) * 8)
+    }
+
     /// Returns whether CPU reads from OAM are blocked by the PPU.
     #[must_use]
     pub fn cpu_blocks_oam_read(&self) -> bool {
