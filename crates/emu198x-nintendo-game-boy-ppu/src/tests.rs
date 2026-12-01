@@ -22,6 +22,30 @@ fn run_dots(ppu: &mut Ppu, vram: &[u8], oam: &[u8], dots: u32) {
 // -- Timing -----------------------------------------------------------
 
 #[test]
+fn dmg_cpu_oam_row_crosses_into_visible_lines_and_ends_before_mode_three() {
+    let vram = blank_vram();
+    let oam = blank_oam();
+    let mut ppu = Ppu::new_post_bootrom_with_phase(153, 448);
+    assert_eq!(ppu.dmg_oam_cpu_row(), None);
+    run_dots(&mut ppu, &vram, &oam, 4);
+    assert_eq!(ppu.dmg_oam_cpu_row(), Some(8));
+    run_dots(&mut ppu, &vram, &oam, 4);
+    assert_eq!(ppu.dmg_oam_cpu_row(), Some(16));
+    run_dots(&mut ppu, &vram, &oam, 68);
+    assert_eq!(ppu.dmg_oam_cpu_row(), Some(152));
+    run_dots(&mut ppu, &vram, &oam, 4);
+    assert_eq!(ppu.dmg_oam_cpu_row(), None);
+    assert_eq!(ppu.mode(), 2);
+
+    let mut ppu = Ppu::new_post_bootrom_with_phase(143, 452);
+    assert_eq!(ppu.dmg_oam_cpu_row(), None);
+    ppu.write_lcdc(0);
+    assert_eq!(ppu.dmg_oam_cpu_row(), None);
+    ppu.write_lcdc(0x81);
+    assert_eq!(ppu.dmg_oam_cpu_row(), None);
+}
+
+#[test]
 fn ly_increments_every_456_dots() {
     let mut ppu = Ppu::new();
     let vram = blank_vram();
