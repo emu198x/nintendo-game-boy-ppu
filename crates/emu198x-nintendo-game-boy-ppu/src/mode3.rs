@@ -14,17 +14,14 @@
 //! - the window trigger compares `WX` with the shifter position each
 //!   dot.
 //!
-//! Sources: Pan Docs "Pixel FIFO" and "Rendering"
-//! (`reference/assets/web-mirrors/gbdev.io/pandocs/pixel_fifo.html`);
-//! Gekkio, *Game Boy: Complete Technical Reference*
-//! (`reference/assets/web-mirrors/gekkio.fi/files/gb-docs/gbctr.pdf`);
+//! Sources: Pan Docs "Pixel FIFO" and "Rendering";
+//! Gekkio, *Game Boy: Complete Technical Reference*;
 //! Matt Currie, "The Comprehensive Game Boy PPU Documentation", in the
 //! Mealybug Tearoom tests (`TILE_SEL`, `WIN_EN` and `SCY` mid-fetch
 //! behaviour). The control flow, step for step, is SameBoy's DMG path
 //! through `GB_display_run`, `render_pixel_if_possible` and
-//! `advance_fetcher_state_machine` (`emulators/gameboy/SameBoy/Core/
-//! display.c`, v1.0.3). Each `GB_SLEEP(n)` there is a [`Resume`] point
-//! here with `wait = n`.
+//! `advance_fetcher_state_machine` (SameBoy `Core/display.c`, v1.0.3).
+//! Each `GB_SLEEP(n)` there is a [`Resume`] point here with `wait = n`.
 
 use serde::{Deserialize, Serialize};
 

@@ -37,9 +37,8 @@
 //! estimate is used), and the CGB-specific fetcher glitches SameBoy
 //! models (`cgb_wx_glitch`, the CGB-D tile-select glitch).
 //!
-//! Ported from `~/Projects/Emu198x-Zig/src/ppu.zig`. The pin contract
-//! with the machine is two one-shot pulses — `vblank_irq_latched`
-//! and `stat_irq_latched` — that the machine consumes via
+//! The pin contract with the machine is two one-shot pulses —
+//! `vblank_irq_latched` and `stat_irq_latched` — that the machine consumes via
 //! [`Ppu::consume_vblank_irq`] / [`Ppu::consume_stat_irq`] and OR's
 //! into `IF` bits 0 / 1.
 
