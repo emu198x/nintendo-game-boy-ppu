@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/emu198x/nintendo-game-boy-ppu/compare/emu198x-nintendo-game-boy-ppu-v0.1.3...emu198x-nintendo-game-boy-ppu-v0.1.4) - 2026-12-28
+
+### Performance
+
+- work out where mode 3 ends only near the end of a line
+
 ## [0.1.3](https://github.com/emu198x/nintendo-game-boy-ppu/compare/emu198x-nintendo-game-boy-ppu-v0.1.2...emu198x-nintendo-game-boy-ppu-v0.1.3) - 2026-12-01
 
 ### Added
