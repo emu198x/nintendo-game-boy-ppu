@@ -86,6 +86,13 @@ const DOTS_PER_LINE: u16 = 456;
 const LINES_PER_FRAME: u8 = 154;
 pub(crate) const VBLANK_START: u8 = 144;
 const OAM_END: u16 = 80;
+/// The dot mode 3 ends on with no fine scroll and no sprites.
+const MODE3_SHORTEST_END: u16 = OAM_END + 172;
+/// The most one sprite adds to mode 3 in `obj_mode3_penalty`: 6 dots for its
+/// fetch and 4 for the background tile it interrupts.
+const OBJ_PENALTY_MAX: u16 = 10;
+/// The most `obj_mode3_penalty` adds for a line's sprites together.
+const LINE_PENALTY_MAX: u16 = 1 + 8 + 8 + 8 + 1;
 const LCD_ENABLE_MODE0_DOTS: u16 = 80;
 /// Dot at which the mode-3 pixel pipeline starts. SameBoy starts its
 /// pipeline five dots after STAT reports mode 3; this value places our
@@ -440,7 +447,7 @@ impl Ppu {
             1
         } else if self.dot < OAM_END {
             2
-        } else if self.dot < self.mode3_end_dot() {
+        } else if self.before_mode3_end() {
             // Mode 3 length is the canonical formula (mooneye-verified).
             // The pixel shifter may finish a few dots later — it keeps
             // drawing under its own `lcd_x < 160` guard, invisibly to the
@@ -457,8 +464,25 @@ impl Ppu {
         self.dot
     }
 
+    /// Whether this dot comes before mode 3 ends.
+    ///
+    /// Called several times a dot, so it settles the dots that no sprite
+    /// arrangement can change before working out the exact end.
+    fn before_mode3_end(&self) -> bool {
+        if self.dot < MODE3_SHORTEST_END {
+            return true;
+        }
+        let sprites = u16::from(self.m3.n_scanned);
+        let longest_penalty = if sprites == 0 {
+            0
+        } else {
+            sprites * OBJ_PENALTY_MAX + LINE_PENALTY_MAX
+        };
+        self.dot < MODE3_SHORTEST_END + 7 + longest_penalty && self.dot < self.mode3_end_dot()
+    }
+
     fn mode3_end_dot(&self) -> u16 {
-        OAM_END + 172 + u16::from(self.scx & 7) + self.obj_mode3_penalty()
+        MODE3_SHORTEST_END + u16::from(self.scx & 7) + self.obj_mode3_penalty()
     }
 
     fn obj_mode3_penalty(&self) -> u16 {
@@ -609,7 +633,7 @@ impl Ppu {
             && self.ly < VBLANK_START
             && self.lcd_enable_mode0_dots == 0
             && self.dot >= OAM_END - 4
-            && self.dot < self.mode3_end_dot()
+            && self.before_mode3_end()
     }
 
     /// Returns whether CPU writes to VRAM are blocked by the PPU.
@@ -618,7 +642,7 @@ impl Ppu {
         (self.lcdc & lcdc::ENABLE) != 0
             && self.ly < VBLANK_START
             && self.dot >= OAM_END
-            && self.dot < self.mode3_end_dot()
+            && self.before_mode3_end()
     }
 
     /// Byte offset of the DMG OAM row exposed to a CPU address at the
@@ -653,7 +677,7 @@ impl Ppu {
         (self.lcdc & lcdc::ENABLE) != 0
             && self.ly < VBLANK_START
             && ((self.lcd_enable_mode0_dots == 0 && self.dot < OAM_END - 4)
-                || (self.dot >= OAM_END && self.dot < self.mode3_end_dot()))
+                || (self.dot >= OAM_END && self.before_mode3_end()))
     }
 
     fn effective_lyc_match(&self) -> bool {
