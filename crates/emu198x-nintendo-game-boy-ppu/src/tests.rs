@@ -374,3 +374,45 @@ fn lcd_disable_clears_internal_and_readable_final_line_ly() {
     run_dots(&mut ppu, &blank_vram(), &blank_oam(), 456);
     assert_eq!((ppu.ly, ppu.dot(), ppu.read_ly(), ppu.mode()), (0, 0, 0, 0));
 }
+
+/// The quick answer to "has mode 3 ended?" must match the full calculation
+/// for every sprite arrangement, scroll and dot.
+#[test]
+fn mode_three_end_shortcut_matches_the_full_calculation() {
+    let mut seed = 0x1234_5678_u32;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut longest = 0;
+    let mut ppu = Ppu::new();
+    ppu.ly = 40;
+    for case in 0..20_000 {
+        let mut oam = blank_oam();
+        // Zero to ten sprites on the line. Some cases crowd them into few
+        // positions, or off the left edge, to reach the longest penalties.
+        let sprites = random() as usize % 11;
+        for sprite in oam.as_chunks_mut::<4>().0.iter_mut().take(sprites) {
+            sprite[0] = 56;
+            sprite[1] = match case % 4 {
+                0 => (random() % 176) as u8,
+                1 => (random() % 24) as u8,
+                2 => (random() % 20 * 8 + 2 + (random() & 2)) as u8,
+                _ => (random() % 2 * (random() % 168)) as u8,
+            };
+        }
+        ppu.lcdc = lcdc::ENABLE | (random() as u8 & lcdc::SPRITES_ENABLE);
+        ppu.scx = random() as u8;
+        ppu.scan_oam(&oam);
+        assert_eq!(usize::from(ppu.m3.n_scanned), sprites);
+        let end = ppu.mode3_end_dot();
+        longest = longest.max(end);
+        for dot in 0..DOTS_PER_LINE {
+            ppu.dot = dot;
+            assert_eq!(ppu.before_mode3_end(), dot < end, "dot {dot}, end {end}");
+        }
+    }
+    assert!(longest > MODE3_SHORTEST_END + 60, "longest was {longest}");
+}
