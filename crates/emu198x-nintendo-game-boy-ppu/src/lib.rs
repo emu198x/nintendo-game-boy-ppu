@@ -86,6 +86,8 @@ const DOTS_PER_LINE: u16 = 456;
 const LINES_PER_FRAME: u8 = 154;
 pub(crate) const VBLANK_START: u8 = 144;
 const OAM_END: u16 = 80;
+/// The dot from which the CPU sees the next line's number.
+const LINE_END_DOT: u16 = 452;
 /// The dot mode 3 ends on with no fine scroll and no sprites.
 const MODE3_SHORTEST_END: u16 = OAM_END + 172;
 /// The most one sprite adds to mode 3 in `obj_mode3_penalty`: 6 dots for its
@@ -689,7 +691,7 @@ impl Ppu {
     }
 
     fn cpu_visible_next_ly(&self) -> bool {
-        (self.lcdc & lcdc::ENABLE) != 0 && self.ly < VBLANK_START && self.dot >= 452
+        (self.lcdc & lcdc::ENABLE) != 0 && self.ly < VBLANK_START && self.dot >= LINE_END_DOT
     }
 
     /// Writes STAT ($FF41). Only bits 3-6 are writable.
@@ -974,6 +976,115 @@ impl Ppu {
         self.apply_staged_write();
     }
 
+    /// How many dots can pass before one could latch an interrupt or finish
+    /// the frame, if the CPU leaves the PPU alone. `u32::MAX` when the LCD is
+    /// off. With `watch_hblank` they stop short of mode 3's end as well.
+    #[must_use]
+    pub fn quiet_dots(&self, watch_hblank: bool) -> u32 {
+        // A register write can latch one that nobody has collected yet.
+        if self.vblank_irq_latched || self.stat_irq_latched {
+            return 0;
+        }
+        if (self.lcdc & lcdc::ENABLE) == 0 {
+            return u32::MAX;
+        }
+        if self.staged_write.is_some() || self.lcd_enable_mode0_dots != 0 {
+            return 0;
+        }
+        let line = u32::from(DOTS_PER_LINE);
+        // The frame is ready on line 144's first dot.
+        let (ly, dot) = (u32::from(self.ly), u32::from(self.dot));
+        let vblank = u32::from(VBLANK_START);
+        let lines = if ly < vblank || (ly == vblank && dot == 0) {
+            vblank - ly
+        } else {
+            vblank + u32::from(LINES_PER_FRAME) - ly
+        };
+        let to_vblank = lines * line - dot;
+        if (self.stat & stat::WRITABLE_MASK) == 0 && !watch_hblank {
+            return to_vblank;
+        }
+        if self.stat_line() != self.stat_line_prev {
+            // A write has moved it, and the next dot will notice.
+            return 0;
+        }
+        // Dots on which the STAT line can rise or the mode can change.
+        let change = if self.dot < 1 {
+            1
+        } else if self.ly >= VBLANK_START {
+            DOTS_PER_LINE
+        } else if self.dot < OAM_END {
+            OAM_END
+        } else if self.dot < MODE3_SHORTEST_END {
+            MODE3_SHORTEST_END
+        } else if self.before_mode3_end() {
+            return 0;
+        } else {
+            DOTS_PER_LINE
+        };
+        to_vblank.min(u32::from(change - self.dot) - 1)
+    }
+
+    /// Advance `dots`, exactly as that many calls to [`tick`](Self::tick)
+    /// would with memory left alone. The stretches in which only the dot
+    /// counter moves take one step each.
+    pub fn run(&mut self, mut dots: u32, vram: &[u8], oam: &[u8]) {
+        if (self.lcdc & lcdc::ENABLE) == 0 {
+            return;
+        }
+        while dots != 0 {
+            if self.staged_write.is_some()
+                || self.lcd_enable_mode0_dots != 0
+                || self.m3.wx_just_changed
+            {
+                self.tick(vram, oam);
+                dots -= 1;
+                continue;
+            }
+            if self.m3.resume != mode3::Resume::Idle && self.dot + 1 < MODE3_SHORTEST_END {
+                // Drawing, with mode 3's end too far off to matter to STAT.
+                let end = MODE3_SHORTEST_END - 1;
+                while dots != 0 && self.dot < end {
+                    self.mode3_dot(vram, oam);
+                    self.dot += 1;
+                    dots -= 1;
+                }
+                continue;
+            }
+            let last = self.last_dot_like_this();
+            if last <= self.dot {
+                self.tick(vram, oam);
+                dots -= 1;
+                continue;
+            }
+            let counting = dots.min(u32::from(last - self.dot));
+            self.dot += counting as u16;
+            dots -= counting;
+            self.update_stat_line();
+        }
+    }
+
+    /// The last dot this line reaches with nothing but the dot counter
+    /// moving, or the present one if the next does more.
+    fn last_dot_like_this(&self) -> u16 {
+        if self.dot == 0 {
+            0
+        } else if self.ly >= VBLANK_START {
+            DOTS_PER_LINE - 1
+        } else if self.dot < OAM_END {
+            OAM_END - 1
+        } else if self.m3.resume != mode3::Resume::Idle
+            || self.dot <= MODE3_START
+            || self.before_mode3_end()
+        {
+            self.dot
+        } else if self.dot < LINE_END_DOT {
+            LINE_END_DOT - 1
+        } else {
+            DOTS_PER_LINE - 1
+        }
+    }
+
     /// Tick four times — one CPU m-cycle.
     pub fn tick_m(&mut self, vram: &[u8], oam: &[u8]) {
         for _ in 0..4 {
@@ -1014,17 +1125,21 @@ impl Ppu {
     /// Composite the current STAT IRQ source line and latch a pulse
     /// on its rising edge.
     fn update_stat_line(&mut self) {
-        let mode = self.mode();
-        let line = ((self.stat & stat::LYC_ENABLE) != 0 && self.effective_lyc_match())
-            || ((self.stat & stat::MODE2_ENABLE) != 0 && self.mode2_stat_active(mode))
-            || ((self.stat & stat::MODE1_ENABLE) != 0
-                && mode == 1
-                && !(self.ly == VBLANK_START && self.dot == 0))
-            || ((self.stat & stat::MODE0_ENABLE) != 0 && mode == 0);
+        let line = self.stat_line();
         if line && !self.stat_line_prev {
             self.stat_irq_latched = true;
         }
         self.stat_line_prev = line;
+    }
+
+    fn stat_line(&self) -> bool {
+        let mode = self.mode();
+        ((self.stat & stat::LYC_ENABLE) != 0 && self.effective_lyc_match())
+            || ((self.stat & stat::MODE2_ENABLE) != 0 && self.mode2_stat_active(mode))
+            || ((self.stat & stat::MODE1_ENABLE) != 0
+                && mode == 1
+                && !(self.ly == VBLANK_START && self.dot == 0))
+            || ((self.stat & stat::MODE0_ENABLE) != 0 && mode == 0)
     }
 
     fn mode2_stat_active(&self, mode: u8) -> bool {

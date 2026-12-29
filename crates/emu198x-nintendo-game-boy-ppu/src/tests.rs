@@ -416,3 +416,146 @@ fn mode_three_end_shortcut_matches_the_full_calculation() {
     }
     assert!(longest > MODE3_SHORTEST_END + 60, "longest was {longest}");
 }
+
+// -- Running a stretch at once -------------------------------------------
+
+fn random(state: &mut u32) -> u32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    *state >> 3
+}
+
+/// `run` against `tick`, with register writes and memory changes at random
+/// moments. Nothing may latch, and mode 3 may not end, in the dots that
+/// `quiet_dots` promises.
+#[test]
+fn running_a_stretch_matches_ticking_through_it() {
+    let (mut stretches, mut interrupts, mut hblanks) = (0, 0, 0);
+    for seed in 1..=12_u32 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9);
+        let mut run = Ppu::new();
+        if seed % 2 == 0 {
+            run.set_cgb(seed % 4 == 0);
+        }
+        let mut ticked = run.clone();
+        let mut vram: Vec<u8> = (0..0x4000).map(|_| random(&mut state) as u8).collect();
+        let mut oam: Vec<u8> = (0..OAM_SIZE).map(|_| random(&mut state) as u8).collect();
+        // Crowd the sprites together, so they lengthen mode 3.
+        for sprite in oam.chunks_mut(4) {
+            sprite[0] = 16 + sprite[0] % 48;
+        }
+        for step in 0..1_500 {
+            let watch_hblank = random(&mut state) % 2 == 0;
+            let quiet = run.quiet_dots(watch_hblank);
+            let dots = match random(&mut state) % 4 {
+                0 => random(&mut state) % 700,
+                1 => random(&mut state) % 12,
+                // Around the end of mode 3, where a write can move it.
+                2 if run.dot < 250 => u32::from(250 - run.dot) + random(&mut state) % 60,
+                _ => quiet.min(5_000), // Right up to the edge.
+            };
+            let start = (run.ly, run.dot);
+            run.run(dots, &vram, &oam);
+            for dot in 0..dots {
+                let drawing = ticked.mode() == 3;
+                ticked.tick(&vram, &oam);
+                let hblank = drawing && ticked.mode() == 0;
+                hblanks += u32::from(hblank);
+                let changed = ticked.frame_ready
+                    || ticked.vblank_irq_latched
+                    || ticked.stat_irq_latched
+                    || (watch_hblank && hblank);
+                assert!(
+                    !changed || dot >= quiet,
+                    "seed {seed}, from {start:?}: dot {dot} of {quiet}"
+                );
+            }
+            stretches += u32::from(dots > 20 && dots == quiet);
+            let brief = |ppu: &Ppu| (ppu.ly, ppu.dot, ppu.mode(), ppu.lcd_x, ppu.stat_line_prev);
+            assert_eq!(brief(&run), brief(&ticked), "seed {seed}, from {start:?}");
+            // The rest includes the picture, so it takes far longer.
+            assert!(
+                step % 16 != 0 || postcard::to_allocvec(&run) == postcard::to_allocvec(&ticked),
+                "seed {seed}, from {start:?}: {dots} dots"
+            );
+
+            let value = random(&mut state) as u8;
+            let what = random(&mut state) % 24;
+            let place = random(&mut state) as usize;
+            let mut staged = [false; 2];
+            for (ppu, staged) in [&mut run, &mut ticked].into_iter().zip(&mut staged) {
+                // The machine collects these after every M-cycle.
+                if place % 8 != 0 {
+                    ppu.consume_frame_ready();
+                    interrupts += u32::from(ppu.consume_vblank_irq());
+                    interrupts += u32::from(ppu.consume_stat_irq());
+                }
+                match what {
+                    0 => ppu.write_stat(value),
+                    1 => ppu.write_lyc(value % 154),
+                    12 | 13 => ppu.write_lyc((ppu.ly + 1) % 154),
+                    14 => ppu.write_lcdc(0x81 | (value & 2)),
+                    2 => ppu.write_lcdc(value | 0x80),
+                    3 => ppu.write_lcdc(if value < 32 { value } else { value | 0x80 }),
+                    4 => ppu.write_wy(value % 160),
+                    5 => ppu.write_wx(value % 170),
+                    6 => *staged = ppu.stage_cpu_write(REG_SCX, value),
+                    7 => *staged = ppu.stage_cpu_write(REG_BGP, value),
+                    8 => *staged = ppu.stage_cpu_write(REG_LCDC, value | 0x80),
+                    9 => ppu.write_palette_data(value & 1 != 0, value),
+                    _ => {}
+                }
+            }
+            assert_eq!(staged[0], staged[1]);
+            match what {
+                10 => vram[place % 0x4000] = value,
+                11 => oam[place % OAM_SIZE] = value,
+                _ => {}
+            }
+        }
+    }
+    assert!(stretches > 1_000, "only {stretches} quiet stretches");
+    assert!(interrupts > 1_000, "only {interrupts} interrupts");
+    assert!(hblanks > 1_000, "only {hblanks} HBlanks");
+}
+
+/// A scroll write lands part-way through an M-cycle. If it brings mode 3's end
+/// forward past the present dot, the next dot is the one that notices.
+#[test]
+fn a_scroll_write_that_ends_mode_three_early_is_noticed_on_the_next_dot() {
+    let (vram, oam) = (blank_vram(), blank_oam());
+    let mut noticed_late = 0;
+    for write_at in 240..270 {
+        let mut ppu = Ppu::new();
+        ppu.write_lcdc(0x91);
+        ppu.write_stat(stat::MODE0_ENABLE);
+        run_dots(&mut ppu, &vram, &oam, 7);
+        ppu.stage_cpu_write(REG_SCX, 7);
+        run_dots(&mut ppu, &vram, &oam, 2 * u32::from(DOTS_PER_LINE));
+        while ppu.dot != write_at {
+            ppu.tick(&vram, &oam);
+        }
+        ppu.consume_stat_irq();
+        ppu.stage_cpu_write(REG_SCX, 0);
+        for before in 0..6 {
+            let mut start = ppu.clone();
+            run_dots(&mut start, &vram, &oam, before);
+            start.consume_stat_irq();
+            for dots in 1..20 {
+                let (mut run, mut ticked) = (start.clone(), start.clone());
+                run.run(dots, &vram, &oam);
+                run_dots(&mut ticked, &vram, &oam, dots);
+                assert_eq!(
+                    (run.stat_irq_latched, run.stat_line_prev, run.dot),
+                    (ticked.stat_irq_latched, ticked.stat_line_prev, ticked.dot),
+                    "written at {write_at}, {before} dots before running {dots}"
+                );
+                assert!(!ticked.stat_irq_latched || start.quiet_dots(false) < dots);
+                noticed_late +=
+                    u32::from(dots == 1 && ticked.stat_irq_latched && start.staged_write.is_none());
+            }
+        }
+    }
+    assert!(noticed_late > 0);
+}
